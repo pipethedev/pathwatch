@@ -19,18 +19,42 @@ pathwatch/
 
 ## 🚀 Getting Started
 
-### Prerequisites
+### Quick Start with Docker (Recommended)
+
+The fastest way to get PathWatch running:
+
+```bash
+docker-compose up -d
+```
+
+Access:
+- Console: http://localhost:3000
+- Collector API: http://localhost:6000
+- Query API: http://localhost:8000
+
+See [DOCKER_SETUP.md](DOCKER_SETUP.md) for detailed documentation.
+
+### Local Development Setup
+
+#### Prerequisites
 
 - Node.js >= 18.0.0
 - Bun (for collector and query apps)
-- pnpm, npm, or bun
+- PostgreSQL database
+- Tinybird account (or another adapter)
 
-### Installation
+#### Installation
 
 Install all dependencies across the monorepo:
 
 ```bash
 bun install
+```
+
+Build the adapters package:
+
+```bash
+cd packages/adapters && bun run build
 ```
 
 ### Development

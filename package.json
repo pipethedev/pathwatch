@@ -5,6 +5,7 @@
   "description": "PathWatch - API monitoring and analytics platform",
   "workspaces": [
     "apps/*",
+    "packages/*",
     "tinybird"
   ],
   "scripts": {

@@ -1,0 +1,100 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: pathwatch-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pathwatch
+      POSTGRES_PASSWORD: pathwatch_dev_password
+      POSTGRES_DB: pathwatch
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init-db.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pathwatch"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  collector:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.collector
+    container_name: pathwatch-collector
+    restart: unless-stopped
+    ports:
+      - "6000:6000"
+    environment:
+      DATABASE_URL: postgresql://pathwatch:pathwatch_dev_password@postgres:5432/pathwatch
+      PATHWATCH_ADAPTER_TYPE: ${PATHWATCH_ADAPTER_TYPE:-tinybird}
+      TINYBIRD_TOKEN: ${TINYBIRD_TOKEN}
+      TINYBIRD_BASE_URL: ${TINYBIRD_BASE_URL}
+      TINYBIRD_DATASOURCE_NAME: ${TINYBIRD_DATASOURCE_NAME:-ingestions}
+      OTLP_ENDPOINT: ${OTLP_ENDPOINT}
+      PROMETHEUS_ENDPOINT: ${PROMETHEUS_ENDPOINT}
+      LOKI_ENDPOINT: ${LOKI_ENDPOINT}
+      OTLP_API_KEY: ${OTLP_API_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  query:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.query
+    container_name: pathwatch-query
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://pathwatch:pathwatch_dev_password@postgres:5432/pathwatch
+      PATHWATCH_ADAPTER_TYPE: ${PATHWATCH_ADAPTER_TYPE:-tinybird}
+      TINYBIRD_TOKEN: ${TINYBIRD_TOKEN}
+      TINYBIRD_BASE_URL: ${TINYBIRD_BASE_URL}
+      TINYBIRD_DATASOURCE_NAME: ${TINYBIRD_DATASOURCE_NAME:-ingestions}
+      OTLP_ENDPOINT: ${OTLP_ENDPOINT}
+      PROMETHEUS_ENDPOINT: ${PROMETHEUS_ENDPOINT}
+      LOKI_ENDPOINT: ${LOKI_ENDPOINT}
+      OTLP_API_KEY: ${OTLP_API_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  console:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.console
+    container_name: pathwatch-console
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
+      VITE_COLLECTOR_URL: ${VITE_COLLECTOR_URL:-http://localhost:6000}
+    depends_on:
+      - collector
+      - query
+
+volumes:
+  postgres_data:
+    driver: local
+
+networks:
+  default:
+    name: pathwatch-network

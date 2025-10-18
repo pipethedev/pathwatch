@@ -1,13 +1,12 @@
+import { AdapterFactory, QueryFilters } from "@pathwatch/adapters";
 import { Elysia, t } from "elysia";
 import { Client } from "pg";
-import { TinybirdClient } from "./tinybird-client";
 
-const TB_TOKEN = process.env.TB_TOKEN!;
 const DATABASE_URL = process.env.DATABASE_URL!;
 
-if (!TB_TOKEN || !DATABASE_URL) {
-  console.log({ TB_TOKEN, DATABASE_URL });
-  console.error("Missing environment variables");
+if (!DATABASE_URL) {
+  console.error("Missing DATABASE_URL environment variable");
+  process.exit(1);
 }
 
 const db = new Client({
@@ -16,7 +15,16 @@ const db = new Client({
 
 await db.connect();
 
-const tinybird = new TinybirdClient(TB_TOKEN);
+const adapter = AdapterFactory.createFromEnv();
+await adapter.initialize();
+
+const isHealthy = await adapter.healthCheck();
+if (!isHealthy) {
+  console.error("Data source adapter health check failed");
+  process.exit(1);
+}
+
+console.log("✅ Data source adapter initialized successfully");
 
 async function verifyApiKey(token: string) {
   const res = await db.query(
@@ -54,6 +62,27 @@ export const authenticateApiKey = new Elysia().macro({
   },
 });
 
+function buildFilters(
+  org_id: string,
+  project_id: string,
+  query: any
+): QueryFilters {
+  const now = new Date();
+  const defaultStart = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+
+  return {
+    org_id,
+    project_id,
+    time_range: {
+      start: query.start_date ? new Date(query.start_date) : defaultStart,
+      end: query.end_date ? new Date(query.end_date) : now,
+    },
+    path: query.path,
+    method: query.method,
+    status_code: query.status,
+  };
+}
+
 const app = new Elysia()
   .use(authenticateApiKey)
   .get(
@@ -66,15 +95,22 @@ const app = new Elysia()
     }
   )
   .get(
+    "/health",
+    async () => {
+      const adapterHealthy = await adapter.healthCheck();
+      return {
+        status: adapterHealthy ? "healthy" : "unhealthy",
+        adapter: adapterHealthy,
+      };
+    }
+  )
+  .get(
     "/analytics/total-requests",
     async ({ org_id, project_id, query }) => {
       try {
-        const result = await tinybird.query("total_requests", {
-          org_id,
-          project_id,
-          limit: query.limit || 100,
-        });
-        return { data: result.data, meta: result.meta };
+        const filters = buildFilters(org_id, project_id, query);
+        const result = await adapter.query.getTotalRequests(filters);
+        return { data: result };
       } catch (error) {
         return {
           error: error instanceof Error ? error.message : "Unknown error",
@@ -84,7 +120,8 @@ const app = new Elysia()
     {
       authenticate: true,
       query: t.Object({
-        limit: t.Optional(t.Number({ minimum: 1, maximum: 1000 })),
+        start_date: t.Optional(t.String()),
+        end_date: t.Optional(t.String()),
       }),
     }
   )
@@ -92,12 +129,9 @@ const app = new Elysia()
     "/analytics/error-rate",
     async ({ org_id, project_id, query }) => {
       try {
-        const result = await tinybird.query("error_rate", {
-          org_id,
-          project_id,
-          limit: query.limit || 100,
-        });
-        return { data: result.data, meta: result.meta };
+        const filters = buildFilters(org_id, project_id, query);
+        const result = await adapter.query.getErrorRate(filters);
+        return { data: result };
       } catch (error) {
         return {
           error: error instanceof Error ? error.message : "Unknown error",
@@ -107,7 +141,8 @@ const app = new Elysia()
     {
       authenticate: true,
       query: t.Object({
-        limit: t.Optional(t.Number({ minimum: 1, maximum: 1000 })),
+        start_date: t.Optional(t.String()),
+        end_date: t.Optional(t.String()),
       }),
     }
   )
@@ -115,12 +150,9 @@ const app = new Elysia()
     "/analytics/avg-latency",
     async ({ org_id, project_id, query }) => {
       try {
-        const result = await tinybird.query("avg_latency", {
-          org_id,
-          project_id,
-          limit: query.limit || 100,
-        });
-        return { data: result.data, meta: result.meta };
+        const filters = buildFilters(org_id, project_id, query);
+        const result = await adapter.query.getAvgLatency(filters);
+        return { data: result };
       } catch (error) {
         return {
           error: error instanceof Error ? error.message : "Unknown error",
@@ -130,7 +162,8 @@ const app = new Elysia()
     {
       authenticate: true,
       query: t.Object({
-        limit: t.Optional(t.Number({ minimum: 1, maximum: 1000 })),
+        start_date: t.Optional(t.String()),
+        end_date: t.Optional(t.String()),
       }),
     }
   )
@@ -138,12 +171,12 @@ const app = new Elysia()
     "/analytics/top-paths",
     async ({ org_id, project_id, query }) => {
       try {
-        const result = await tinybird.query("top_paths", {
-          org_id,
-          project_id,
-          limit: query.limit || 100,
-        });
-        return { data: result.data, meta: result.meta };
+        const filters = buildFilters(org_id, project_id, query);
+        const result = await adapter.query.getTopPaths(
+          filters,
+          query.limit || 10
+        );
+        return { data: result };
       } catch (error) {
         return {
           error: error instanceof Error ? error.message : "Unknown error",
@@ -153,7 +186,9 @@ const app = new Elysia()
     {
       authenticate: true,
       query: t.Object({
-        limit: t.Optional(t.Number({ minimum: 1, maximum: 1000 })),
+        start_date: t.Optional(t.String()),
+        end_date: t.Optional(t.String()),
+        limit: t.Optional(t.Number({ minimum: 1, maximum: 100 })),
       }),
     }
   )
@@ -161,13 +196,12 @@ const app = new Elysia()
     "/analytics/requests-over-time",
     async ({ org_id, project_id, query }) => {
       try {
-        const result = await tinybird.query("requests_over_time", {
-          org_id,
-          project_id,
-          interval: query.interval || "1h",
-          limit: query.limit || 100,
-        });
-        return { data: result.data, meta: result.meta };
+        const filters = buildFilters(org_id, project_id, query);
+        const result = await adapter.query.getRequestsOverTime(
+          filters,
+          query.interval || "1h"
+        );
+        return { data: result };
       } catch (error) {
         return {
           error: error instanceof Error ? error.message : "Unknown error",
@@ -177,6 +211,8 @@ const app = new Elysia()
     {
       authenticate: true,
       query: t.Object({
+        start_date: t.Optional(t.String()),
+        end_date: t.Optional(t.String()),
         interval: t.Optional(
           t.Union([
             t.Literal("1m"),
@@ -187,7 +223,6 @@ const app = new Elysia()
             t.Literal("1w"),
           ])
         ),
-        limit: t.Optional(t.Number({ minimum: 1, maximum: 1000 })),
       }),
     }
   )
@@ -195,13 +230,12 @@ const app = new Elysia()
     "/analytics/request-counts-by-period",
     async ({ org_id, project_id, query }) => {
       try {
-        const result = await tinybird.query("request_counts_by_period", {
-          org_id,
-          project_id,
-          interval: query.interval || "1h",
-          limit: query.limit || 100,
-        });
-        return { data: result.data, meta: result.meta };
+        const filters = buildFilters(org_id, project_id, query);
+        const result = await adapter.query.getRequestCountsByPeriod(
+          filters,
+          (query.period as any) || "day"
+        );
+        return { data: result };
       } catch (error) {
         return {
           error: error instanceof Error ? error.message : "Unknown error",
@@ -211,17 +245,16 @@ const app = new Elysia()
     {
       authenticate: true,
       query: t.Object({
-        interval: t.Optional(
+        start_date: t.Optional(t.String()),
+        end_date: t.Optional(t.String()),
+        period: t.Optional(
           t.Union([
-            t.Literal("1m"),
-            t.Literal("5m"),
-            t.Literal("15m"),
-            t.Literal("1h"),
-            t.Literal("1d"),
-            t.Literal("1w"),
+            t.Literal("hour"),
+            t.Literal("day"),
+            t.Literal("week"),
+            t.Literal("month"),
           ])
         ),
-        limit: t.Optional(t.Number({ minimum: 1, maximum: 1000 })),
       }),
     }
   )
@@ -229,16 +262,13 @@ const app = new Elysia()
     "/requests",
     async ({ org_id, project_id, query }) => {
       try {
-        const result = await tinybird.query("ingestions_endpoint", {
-          org_id,
-          project_id,
-          method: query.method,
-          status: query.status,
-          start_date: query.start_date,
-          end_date: query.end_date,
-          limit: query.limit || 100,
-        });
-        return { data: result.data, meta: result.meta };
+        const filters = buildFilters(org_id, project_id, query);
+        const result = await adapter.query.getIngestions(
+          filters,
+          query.limit || 100,
+          query.offset || 0
+        );
+        return { data: result };
       } catch (error) {
         return {
           error: error instanceof Error ? error.message : "Unknown error",
@@ -250,14 +280,30 @@ const app = new Elysia()
       query: t.Object({
         method: t.Optional(t.String()),
         status: t.Optional(t.Number()),
+        path: t.Optional(t.String()),
         start_date: t.Optional(t.String()),
         end_date: t.Optional(t.String()),
         limit: t.Optional(t.Number({ minimum: 1, maximum: 1000 })),
+        offset: t.Optional(t.Number({ minimum: 0 })),
       }),
     }
   )
   .listen(8000);
 
 console.log(
-  `🦊 Elysia is running at ${app.server?.hostname}:${app.server?.port}`
+  `🦊 PathWatch Query Service is running at ${app.server?.hostname}:${app.server?.port}`
 );
+
+process.on("SIGINT", async () => {
+  console.log("\n🛑 Shutting down gracefully...");
+  await adapter.close();
+  await db.end();
+  process.exit(0);
+});
+
+process.on("SIGTERM", async () => {
+  console.log("\n🛑 Shutting down gracefully...");
+  await adapter.close();
+  await db.end();
+  process.exit(0);
+});
